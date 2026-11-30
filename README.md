@@ -435,6 +435,110 @@ print(run.truthful_result.winner_indices, run.reported_result.winner_indices)
 print(run.robustness.outcome_shift, run.robustness.winner_changed)
 ```
 
+## Repeated-Election Dynamics
+
+The opt-in `electoral_sim.dynamics` package implements the geometric tools in
+[*Geometric Comparisons of Electoral Rules Under Feedback*](https://arxiv.org/abs/2604.19985).
+Use it to compare policy objectives on a given electorate or to run them over
+repeated elections. It works with the existing electorate, candidate, ballot,
+and policy objects.
+
+### Compare coverage and next-round disagreement
+
+Coverage minimizes the distance from an implemented policy to the voter
+farthest from it. The disagreement oracle minimizes voter dispersion after
+one projected, noiseless update. Both search the same finite menu and choose
+the lexicographically first policy if scores tie.
+
+```python
+import numpy as np
+from electoral_sim.candidates import fixed_candidates
+from electoral_sim.dynamics import compare_policy_objectives, voter_step
+from electoral_sim.electorate import Electorate
+
+voters = Electorate(
+    np.array([[0.0], [1.0]]),
+    group_ids=np.array([0, 1]),
+    group_names={0: "Left", 1: "Right"},
+)
+slate = fixed_candidates([[0.0], [0.5], [1.0]], ["Left", "Middle", "Right"])
+
+def response(distance):
+    return 0.2 + 0.2 * distance
+
+comparison = compare_policy_objectives(voters, slate.positions, response)
+for result in (comparison.coverage, comparison.disagreement):
+    updated = voter_step(voters, result.policy, response)
+    print(result.policy, result.radius, result.next_disagreement)
+    print("Travel per voter:", np.abs(updated.preferences - voters.preferences).ravel())
+```
+
+Coverage selects the midpoint and moves both camps equally. The disagreement
+oracle selects an endpoint and leaves less dispersion after the update.
+Both endpoints achieve the same minimum, so the tie rule selects the left
+endpoint and the right camp does all the moving. The comparison also exposes
+every policy's two scores and the full set of minimizers for each objective.
+
+### Run paired paths
+
+This example compares sincere Plurality with the one-step disagreement oracle.
+Each arm selects policies using its own current electorate. Both receive the
+same additive shock for each voter and round. Omit the schedule for noiseless
+updates.
+
+```python
+from electoral_sim.dynamics import (
+    ballot_policy_selector, compare_trajectories, oracle_policy_selector,
+)
+from electoral_sim.systems import Plurality
+
+rounds = 5
+shocks = np.random.default_rng(42).normal(0.0, 0.01, (rounds, *voters.preferences.shape))
+runs = compare_trajectories(
+    voters, slate,
+    ballot_policy_selector(Plurality()),
+    oracle_policy_selector(slate.positions, "disagreement", response),
+    response, rounds, voter_shocks=shocks,
+)
+for run in (runs.first, runs.second):
+    print(run.final.disagreement, run.group_mean_travel)
+    print([step.winner_radius for step in run.steps])
+    print(run.final.group_dispersion.pairs)
+```
+
+Use `run_trajectory` for a single path. A ballot step records the winner
+indices and the implemented policy separately, including when an electoral
+system produces a collective policy. Set `freeze_first_policy=True` or
+`freeze_second_policy=True` to keep that arm's initial implemented policy
+for the full experiment. For moving platforms, supply a `candidate_response`
+and a `support_rule` such as `nearest_support_weights` or a callable wrapping
+`gaussian_support_weights` with a bandwidth. The candidate and voter updates
+use the same pre-update state.
+
+### Diagnostics and bounds
+
+| Tool | Use |
+|---|---|
+| `winner_radius`, `dispersion`, `supporter_centroid_radius` | Measure policy coverage, voter or platform dispersion, and platform distance from supporter targets |
+| `decompose_group_dispersion`, `cumulative_voter_travel` | Split dispersion into within- and between-group components, report raw and weighted centroid gaps for each pair, and sum individual movement over time |
+| `voter_step`, `candidate_step`, `supporter_centroids` | Apply distance feedback in a box, with an optional common voter anchor, slate mean reversion, or additive shocks |
+| `occupied_distance_factor`, `winner_radius_factor`, `expected_dispersion_bound` | Compute one-step factors and a conditional expected dispersion bound. The winner-radius formula assumes winner-only attraction |
+| `finite_horizon_disagreement_bound`, `noiseless_pathwise_bound` | Use a uniform contraction factor for a finite-horizon expectation bound, or multiply the realized factors along a noiseless path |
+| `candidate_dispersion_factor`, `gaussian_alignment_bound`, `local_target_alignment` | Analyze candidate movement using an alignment bound between platforms and supporter targets |
+| `grid_objective_error_bounds` | Bound the discretization error in winner radius and the square root of forecast dispersion from a known grid covering radius |
+
+Dispersion is mean squared Euclidean distance to the population centroid.
+The expectation bounds assume conditionally mean-zero additive shocks.
+Supply an upper bound on their average conditional squared **Euclidean
+norm** across voters. The finite-horizon expectation bound uses a factor
+below one that holds uniformly over possible states. For a noiseless path
+you can use the occupied-distance factors at each realized state.
+
+The [dynamics tutorial](notebooks/electoral_dynamics_paper_tutorial.ipynb)
+walks through the oracle comparison, shared-shock trajectories, and bounds.
+The [paper's replication bundle](https://github.com/mukhes3/eletoral_dynamics/tree/code-v44)
+contains the frozen configurations, data, and scripts used for the paper.
+
 ## Group Welfare Metrics
 
 Electorates can optionally carry per-voter group labels, which makes it
@@ -491,6 +595,7 @@ electoral_sim/
 ├── systems/        # Electoral system implementations, including PR variants
 ├── fractional.py   # Fractional Ballot (hypothetical benchmark)
 ├── fractional_reporting.py  # Helpers for reported-position fractional experiments
+├── dynamics/       # Geometry, distance feedback, policy oracles, and repeated elections
 ├── metrics/        # Distance metrics, Monte Carlo runner
 ├── primaries/      # Two-party primary pipeline
 ├── scenario.py     # YAML scenario loader
